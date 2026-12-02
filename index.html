@@ -406,7 +406,7 @@ async function deleteTicket(id){
   await loadSupportTickets(true); toast('Ticket deleted'); render();
 }
 
-const APP_VERSION = '2.45.1';
+const APP_VERSION = '2.46.0';
 const OWNER_UID     = '031a65ed-f52d-4a67-b271-47778e920c22';
 // Invite code from the URL (?invite=CODE) — drives the invite-only signup flow.
 let pendingInvite = new URLSearchParams(location.search).get('invite');
@@ -415,7 +415,7 @@ function clearInviteParam(){ pendingInvite=null; try{ history.replaceState({},''
 // ─── GROUPS & EXERCISES ───────────────────────────────────────────────────────
 const GROUPS = {
   'Chest':     ['Chest'],
-  'Back':      ['Back','Lats'],
+  'Back':      ['Lats','Upper Back','Traps','Lower Back'],
   'Shoulders': ['Delts (Front)','Delts (Middle)','Delts (Rear)'],
   'Arms':      ['Biceps','Triceps','Forearms / Grip'],
   'Core':      ['Abdominals'],
@@ -424,7 +424,9 @@ const GROUPS = {
 
 const EXERCISES = {
   'Chest':['Bench Press - Barbell','Bench Press - Dumbell','Bench Press - Smith Machine','Cable Fly','Chest Dip','Floor Press - Barbell','Incline Bench Press - Barbell','Incline Bench Press - Dumbell','Incline Fly - Dumbell','Machine Fly','Machine Press','Push-Up'],
-  'Back':['Cable Row','Deadlift','Deadlift - Romanian','Dumbell Row - One Arm','Face Pulls','Good Morning - Barbell','Hyperextensions','Machine Row','Meadows Row','Pendlay Row','Rack Pull','Reverse Fly - Dumbell','Reverse Fly - Machine','Row - Barbell','Seal Row','T-Bar Row'],
+  'Upper Back':['Cable Row','Dumbell Row - One Arm','Face Pulls','Machine Row','Meadows Row','Pendlay Row','Reverse Fly - Dumbell','Reverse Fly - Machine','Row - Barbell','Seal Row','T-Bar Row'],
+  'Traps':['Farmers Carry','Shrugs - Barbell','Shrugs - Cable','Shrugs - Dumbell','Shrugs - Machine','Shrugs - Trap Bar'],
+  'Lower Back':['Deadlift','Deadlift - Romanian','Good Morning - Barbell','Hyperextensions','Rack Pull','Reverse Hyperextension','Superman'],
   'Lats':['Cable Pulldown - Wide Grip','Chin-Up','Diverging Lat Pulldown','Lat Pulldown - Close Grip','Lat Pulldown - Underhand','Machine Assisted Pull-ups','Pull-ups','Straight Arm Pulldown - Cable'],
   'Delts (Front)':['Arnold Press','Cable Front Raise','Dumbell Raise - Standing Front','Military Press - Barbell','Overhead Press - Dumbbell (Seated)','Overhead Press - Machine','Plate Raise'],
   'Delts (Middle)':['Cable Lateral Raise - Hip Height','Cable Raise - Floor Height','Dumbell Raise - Standing Lateral','Machine Lateral Raise','Seated Lateral Raise - Dumbell','Upright Row - Barbell','Upright Row - Dumbell'],
@@ -583,6 +585,7 @@ async function loadUserData(){
     state.customExercises = ce.data || [];
     // Plan targets — loaded separately so a missing table never aborts the main data load.
     try{ const pg=await sb.from('plan_targets').select('targets').eq('user_id',userId).maybeSingle(); const raw=(pg.data&&pg.data.targets)||{}; state.weeklySplit=(raw.split&&typeof raw.split==='object'&&!Array.isArray(raw.split))?raw.split:{}; delete raw.split; state.bodyProfile=(raw.profile&&typeof raw.profile==='object'&&!Array.isArray(raw.profile))?raw.profile:{}; delete raw.profile; state.gyms=normGyms(raw.gyms); delete raw.gyms; state.planTargets=(raw.hypertrophy||raw.strength)?{hypertrophy:raw.hypertrophy||{},strength:raw.strength||{}}:{hypertrophy:raw,strength:{}}; }catch(e){ state.planTargets={hypertrophy:{},strength:{}}; state.weeklySplit={}; state.bodyProfile={}; }
+    migrateBackSplit(userId);  // one-time: retired 'Back' muscle → Upper Back / Lower Back / Traps
     await loadDevNotes();  // separate so a missing dev_notes table never aborts the main load
     // Per-exercise settings (assisted flag). Isolated so a missing table never aborts the load.
     try{ const es=await sb.from('exercise_settings').select('exercise,assisted').eq('user_id',userId); if(!es.error&&Array.isArray(es.data)){ const m={}; es.data.forEach(r=>{ m[r.exercise]={assisted:!!r.assisted}; }); state.exerciseSettings=m; } }catch(e){ state.exerciseSettings={}; }
@@ -975,6 +978,27 @@ function persistDraft(){
     } else localStorage.removeItem(DRAFT_KEY);
   }catch(e){}
 }
+// ── Back split migration (v2.46.0) ──────────────────────────────────────────
+// The single 'Back' muscle became Lats / Upper Back / Traps / Lower Back.
+// Entries logged under 'Back' are re-filed by exercise: erector work →
+// Lower Back, shrugs → Traps, everything else (rows etc.) → Upper Back.
+// Targets and weekly-split days on 'Back' carry over to 'Upper Back'.
+// Idempotent: once nothing says 'Back', it does nothing.
+const BACK_REFILE={'Deadlift':'Lower Back','Deadlift - Romanian':'Lower Back','Good Morning - Barbell':'Lower Back','Hyperextensions':'Lower Back','Rack Pull':'Lower Back','Reverse Hyperextension':'Lower Back','Superman':'Lower Back'};
+function backTarget(name){ return BACK_REFILE[name]||(/^Shrugs/.test(name||'')?'Traps':'Upper Back'); }
+function refileSessionBack(sess){ let changed=false; (sess&&sess.exercises||[]).forEach(e=>{ if(e&&e.muscle==='Back'){ e.muscle=backTarget(e.name); changed=true; } }); return changed; }
+function migrateBackSplit(userId){
+  let moved=0;
+  state.sessions.forEach(s=>{ if(refileSessionBack(s)){ moved++; dbSaveSession(s); } });
+  let planChanged=false;
+  ['hypertrophy','strength'].forEach(g=>{ const m=state.planTargets[g]; if(m&&m.Back!=null){ if(m['Upper Back']==null) m['Upper Back']=m.Back; delete m.Back; planChanged=true; } });
+  Object.keys(state.weeklySplit||{}).forEach(d=>{ const a=state.weeklySplit[d]; if(Array.isArray(a)&&a.includes('Back')){ state.weeklySplit[d]=[...new Set(a.map(x=>x==='Back'?'Upper Back':x))]; planChanged=true; } });
+  if(planChanged) schedulePlanSave();
+  const ce=(state.customExercises||[]).filter(c=>c.muscle==='Back');
+  if(ce.length){ ce.forEach(c=>{ c.muscle='Upper Back'; }); sb.from('custom_exercises').update({muscle:'Upper Back'}).eq('user_id',userId).eq('muscle','Back').then(null,()=>{}); }
+  if(moved||planChanged||ce.length) console.log('Back split migration:',moved,'sessions re-filed');
+}
+
 function restoreDraft(){
   if(state._currentSession || state.pendingSets.length) return false;  // don't clobber live state
   let d; try{ d=JSON.parse(localStorage.getItem(DRAFT_KEY)||'null'); }catch(e){ d=null; }
@@ -985,7 +1009,9 @@ function restoreDraft(){
   state.split=Array.isArray(d.split)&&d.split.length?d.split:null;
   state.splitIdx=state.split?Math.min(d.splitIdx||0,state.split.length-1):0;
   if(d.group!==undefined) state.selectedGroup=d.group;
-  if(d.muscle!==undefined) state.selectedMuscle=d.muscle;
+  if(d.muscle!==undefined) state.selectedMuscle=d.muscle==='Back'?'Upper Back':d.muscle;
+  if(d.cur) refileSessionBack(d.cur);
+  if(Array.isArray(d.split)) d.split.forEach(en=>{ if(en&&en.muscle==='Back') en.muscle=backTarget(en.name); });
   if(d.exercise!==undefined) state.selectedExercise=d.exercise;
   if(d.logStep) state.logStep=d.logStep;
   if(d.setType) state.setType=d.setType;
