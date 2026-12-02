@@ -406,7 +406,7 @@ async function deleteTicket(id){
   await loadSupportTickets(true); toast('Ticket deleted'); render();
 }
 
-const APP_VERSION = '2.46.0';
+const APP_VERSION = '2.46.1';
 const OWNER_UID     = '031a65ed-f52d-4a67-b271-47778e920c22';
 // Invite code from the URL (?invite=CODE) — drives the invite-only signup flow.
 let pendingInvite = new URLSearchParams(location.search).get('invite');
@@ -1121,7 +1121,41 @@ function renderGroupMuscleSelect(){
     </div>
     <div class="card"><div class="card-title">Select Muscle</div>
       <div class="muscle-grid">${muscles.map(m=>`<button class="muscle-btn" data-muscle="${m}">${m}${todayTargets().includes(m)?targetDot():''}${volBar(weekly,[m],session)}</button>`).join('')}</div>
-    </div>`;
+    </div>
+    ${state.selectedGroup==='Back'?backMapCard():''}`;
+}
+// Rear-view torso showing where each Back muscle sits. Regions carry
+// data-muscle, so tapping one opens that muscle like its button does.
+// Colors differ in lightness as well as hue so they stay distinguishable.
+const BACK_COLORS={'Traps':'#f2a33a','Upper Back':'#4f8ef7','Lats':'#1fa971','Lower Back':'#a855f7'};
+function backMapSVG(){
+  const O='var(--text-muted)', F='var(--surface)';
+  const torso='M100 52 C84 52 64 54 46 60 C38 63 36 70 40 80 L48 88 C52 120 62 150 70 172 C68 185 64 195 62 212 L138 212 C136 195 132 185 130 172 C138 150 148 120 152 88 L160 80 C164 70 162 63 154 60 C136 54 116 52 100 52 Z';
+  const arms=[[42,66,30,150],[158,66,170,150]];
+  const reg=(m,d)=>`<path d="${d}" fill="${BACK_COLORS[m]}" fill-opacity=".78" stroke="${BACK_COLORS[m]}" stroke-width="1" data-muscle="${m}" style="cursor:pointer"><title>${m}</title></path>`;
+  return `<svg viewBox="0 0 200 226" style="width:100%;max-width:260px;display:block;margin:0 auto" role="img" aria-label="Back muscles from behind: traps at the top between neck and shoulders, upper back between the shoulder blades, lats along the sides, lower back either side of the spine above the hips">
+    ${arms.map(a=>`<line x1="${a[0]}" y1="${a[1]}" x2="${a[2]}" y2="${a[3]}" stroke="${O}" stroke-width="20" stroke-linecap="round"/>`).join('')}
+    <path d="${torso}" fill="${O}" stroke="${O}" stroke-width="2.4" stroke-linejoin="round"/>
+    <circle cx="100" cy="26" r="17.2" fill="${O}"/><line x1="100" y1="38" x2="100" y2="54" stroke="${O}" stroke-width="18.4"/>
+    ${arms.map(a=>`<line x1="${a[0]}" y1="${a[1]}" x2="${a[2]}" y2="${a[3]}" stroke="${F}" stroke-width="17.6" stroke-linecap="round"/>`).join('')}
+    <path d="${torso}" fill="${F}"/><circle cx="100" cy="26" r="16" fill="${F}"/><line x1="100" y1="38" x2="100" y2="54" stroke="${F}" stroke-width="16"/>
+    ${reg('Traps','M100 40 L91 50 C79 55 66 57 54 61 L100 84 L146 61 C134 57 121 55 109 50 Z')}
+    ${reg('Lats','M49 84 C54 74 62 72 70 90 L75 104 L98 140 L86 170 C72 162 64 150 60 132 C56 114 52 98 49 84 Z')}
+    ${reg('Lats','M151 84 C146 74 138 72 130 90 L125 104 L102 140 L114 170 C128 162 136 150 140 132 C144 114 148 98 151 84 Z')}
+    ${reg('Upper Back','M100 84 L56 64 C60 78 68 92 75 104 L100 138 L125 104 C132 92 140 78 144 64 Z')}
+    ${reg('Lower Back','M89 146 C87 168 86 190 85 210 L98 210 L98 142 Z')}
+    ${reg('Lower Back','M111 146 C113 168 114 190 115 210 L102 210 L102 142 Z')}
+    <line x1="100" y1="56" x2="100" y2="210" stroke="${O}" stroke-width="1" stroke-dasharray="3 3" opacity=".7"/>
+  </svg>`;
+}
+function backMapCard(){
+  return `<div class="card"><div class="card-title">Which area is which</div>
+    ${backMapSVG()}
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;margin-top:12px">
+      ${[['Traps','Neck to shoulder tops'],['Upper Back','Between the shoulder blades'],['Lats','Sides, armpit to waist'],['Lower Back','Spinal erectors, above the hips']].map(([m,d])=>`<div style="display:flex;gap:8px;align-items:flex-start"><span style="width:12px;height:12px;border-radius:3px;background:${BACK_COLORS[m]};flex-shrink:0;margin-top:3px"></span><div><div style="font-size:13px;font-weight:800">${m}</div><div style="font-size:11px;color:var(--text-muted);line-height:1.4">${d}</div></div></div>`).join('')}
+    </div>
+    <div style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:10px">Tap an area to open its exercises</div>
+  </div>`;
 }
 
 function renderExerciseSelect(){
