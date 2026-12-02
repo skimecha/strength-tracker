@@ -1,4 +1,4 @@
-const CACHE = 'lockin-strength-v2.46.1';
+const CACHE = 'lockin-strength-v2.47.0';
 const ASSETS = ['./'];
 
 self.addEventListener('install', e => {

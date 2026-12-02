@@ -406,7 +406,7 @@ async function deleteTicket(id){
   await loadSupportTickets(true); toast('Ticket deleted'); render();
 }
 
-const APP_VERSION = '2.46.1';
+const APP_VERSION = '2.47.0';
 const OWNER_UID     = '031a65ed-f52d-4a67-b271-47778e920c22';
 // Invite code from the URL (?invite=CODE) — drives the invite-only signup flow.
 let pendingInvite = new URLSearchParams(location.search).get('invite');
@@ -498,6 +498,7 @@ let state = {
   foodLog:[],mealFavorites:[],
   mealPrep:{meals:[],overrides:{}},mpStep:'week',mpWeekOff:0,mpDraft:null,
   machinePhotos:{},weeklySplit:{},adhOff:0,
+  workouts:[],weekPlans:{},schedOff:0,
   gyms:[{id:'home',name:'Home gym'}],
   measurements:[],bodyView:'weight',bodyProfile:{},measUnit:localStorage.getItem('li_meas_unit')||'in',measChartSite:'waist',measRange:'3M',
   weightLog:[],
@@ -537,7 +538,7 @@ async function initAuth(){
 }
 
 function resetAppState(){
-  state.sessions=[]; state.prs={}; state.favorites=[]; state.exerciseSettings={}; state.planTargets={hypertrophy:{},strength:{}}; state.weeklySplit={};
+  state.sessions=[]; state.prs={}; state.favorites=[]; state.exerciseSettings={}; state.planTargets={hypertrophy:{},strength:{}}; state.weeklySplit={}; state.workouts=[]; state.weekPlans={}; state.schedOff=0; _planLoaded=false;
   state.foodLog=[]; state.mealFavorites=[]; state.weightLog=[];
   state.mealPrep={meals:[],overrides:{}}; state.mpDraft=null; state.mpStep='week'; state.mpWeekOff=0;
   state.machinePhotos={}; Object.keys(_machinePhotoFetched).forEach(k=>delete _machinePhotoFetched[k]);
@@ -584,8 +585,9 @@ async function loadUserData(){
     state.favorites     = (ef.data|| []).map(r=>r.exercise);
     state.customExercises = ce.data || [];
     // Plan targets — loaded separately so a missing table never aborts the main data load.
-    try{ const pg=await sb.from('plan_targets').select('targets').eq('user_id',userId).maybeSingle(); const raw=(pg.data&&pg.data.targets)||{}; state.weeklySplit=(raw.split&&typeof raw.split==='object'&&!Array.isArray(raw.split))?raw.split:{}; delete raw.split; state.bodyProfile=(raw.profile&&typeof raw.profile==='object'&&!Array.isArray(raw.profile))?raw.profile:{}; delete raw.profile; state.gyms=normGyms(raw.gyms); delete raw.gyms; state.planTargets=(raw.hypertrophy||raw.strength)?{hypertrophy:raw.hypertrophy||{},strength:raw.strength||{}}:{hypertrophy:raw,strength:{}}; }catch(e){ state.planTargets={hypertrophy:{},strength:{}}; state.weeklySplit={}; state.bodyProfile={}; }
+    try{ const pg=await sb.from('plan_targets').select('targets').eq('user_id',userId).maybeSingle(); if(pg.error) throw pg.error; const raw=(pg.data&&pg.data.targets)||{}; state.workouts=Array.isArray(raw.workouts)?raw.workouts:[]; delete raw.workouts; state.weekPlans=(raw.weekPlans&&typeof raw.weekPlans==='object'&&!Array.isArray(raw.weekPlans))?raw.weekPlans:{}; delete raw.weekPlans; state.weeklySplit=(raw.split&&typeof raw.split==='object'&&!Array.isArray(raw.split))?raw.split:{}; delete raw.split; state.bodyProfile=(raw.profile&&typeof raw.profile==='object'&&!Array.isArray(raw.profile))?raw.profile:{}; delete raw.profile; state.gyms=normGyms(raw.gyms); delete raw.gyms; state.planTargets=(raw.hypertrophy||raw.strength)?{hypertrophy:raw.hypertrophy||{},strength:raw.strength||{}}:{hypertrophy:raw,strength:{}}; _planLoaded=true; }catch(e){ state.planTargets={hypertrophy:{},strength:{}}; state.weeklySplit={}; state.bodyProfile={}; state.workouts=[]; state.weekPlans={}; console.error('plan load failed',e); }
     migrateBackSplit(userId);  // one-time: retired 'Back' muscle → Upper Back / Lower Back / Traps
+    if(_planLoaded) prepSchedule();
     await loadDevNotes();  // separate so a missing dev_notes table never aborts the main load
     // Per-exercise settings (assisted flag). Isolated so a missing table never aborts the load.
     try{ const es=await sb.from('exercise_settings').select('exercise,assisted').eq('user_id',userId); if(!es.error&&Array.isArray(es.data)){ const m={}; es.data.forEach(r=>{ m[r.exercise]={assisted:!!r.assisted}; }); state.exerciseSettings=m; } }catch(e){ state.exerciseSettings={}; }
@@ -1098,7 +1100,7 @@ function renderWorkoutScreen(){
     <div style="display:flex;align-items:center;gap:10px"><label for="gym-select" style="margin:0;flex-shrink:0">Gym</label><select id="gym-select" class="select" style="flex:1">${activeGyms().map(g=>`<option value="${g.id}" ${g.id===currentGymId()?'selected':''}>${esc(g.name)}</option>`).join('')}<option value="__add">＋ Add gym…</option><option value="__manage">Manage gyms…</option></select></div>
     ${state.splitPicking?`<div style="background:var(--accent-dim);border:1px solid var(--accent);border-radius:var(--radius-sm);padding:10px 14px;font-size:13px;color:var(--accent);font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:10px"><span>⑂ Super set — choose the next exercise.</span><button class="btn btn-outline btn-xs" id="split-cancel-pick" style="flex-shrink:0">Cancel</button></div>`
       :hasSets?`<div style="background:var(--accent-dim);border:1px solid var(--accent);border-radius:var(--radius-sm);padding:10px 14px;font-size:13px;color:var(--accent);font-weight:700">↩ Resuming ${fmtDate(state._currentSession.date)} — ${state._currentSession.exercises.length} exercise${state._currentSession.exercises.length!==1?'s':''} logged. Add more or finish.</div>`:''}
-    ${(()=>{ const tt=todayTargets(); if(tt.length) return `<div style="background:var(--green-dim);border:1px solid var(--green);border-radius:var(--radius-sm);padding:8px 12px;font-size:12px;font-weight:700;color:var(--green)">● Today's focus: ${tt.map(esc).join(' · ')}</div>`; const nd=splitNextDay(); return nd!==null?`<div style="font-size:11px;color:var(--text-muted);text-align:center">Rest day on your split · next: ${MP_DAY_NAME[nd]} — ${(state.weeklySplit[nd]||[]).map(esc).join(' · ')}</div>`:''; })()}
+    ${(()=>{ const tt=todayTargets(); if(tt.length) return `<div style="background:var(--green-dim);border:1px solid var(--green);border-radius:var(--radius-sm);padding:8px 12px;font-size:12px;font-weight:700;color:var(--green)">● Today's focus${(()=>{ const w=dayWorkout(new Date()); return w?' — '+esc(w.name):''; })()}: ${tt.map(esc).join(' · ')}</div>`; const nx=nextPlannedDay(); return nx?`<div style="font-size:11px;color:var(--text-muted);text-align:center">Rest day on your schedule · next: ${MP_DAY_NAME[nx.date.getDay()]} — ${esc(nx.w.name)} (${(nx.w.muscles||[]).map(esc).join(' · ')})</div>`:''; })()}
     <div>
       <div class="card-title" style="margin-bottom:10px">Strength Training</div>
       <div class="muscle-grid">${Object.keys(GROUPS).map(g=>`<button class="muscle-btn" data-group="${g}">${g}${GROUPS[g].some(m=>todayTargets().includes(m))?targetDot():''}${volBar(weekly,GROUPS[g],session)}</button>`).join('')}</div>
@@ -2163,46 +2165,125 @@ function setStrengthRedMode(m){ state.strengthRedMode=m; try{ localStorage.setIt
 function goalTargets(){ return (state.planTargets&&state.planTargets[state.goal])||{}; }
 function goalUpper(){ return state.goal==='strength'?12:20; }
 let _planSaveTimer=null;
-// ── Weekly split (day → target muscles) ──────────────────────────────────────
-// Stored inside plan_targets.targets.split as {jsDay: [muscle,...]} — repeats
-// every week; editing the grid is the "edit as I go". Shown as green dots on
-// the Workout screen's group and muscle buttons.
-function todayTargets(){ return state.weeklySplit[new Date().getDay()]||[]; }
-function splitNextDay(){ const t=new Date().getDay(); for(let i=1;i<=7;i++){ const d=(t+i)%7; if((state.weeklySplit[d]||[]).length) return d; } return null; }
+// ── Workouts + weekly schedule ───────────────────────────────────────────────
+// Named workouts ({id,name,muscles,deleted?}) are assigned to weekdays per
+// week: weekPlans[mondayKey] = {jsDay: workoutId}. A week with no plan of its
+// own resolves to the most recent earlier week's ("starts as a copy of last
+// week"). The current week is frozen on load, so later edits never change how
+// past weeks are scored. Both live in plan_targets.targets (no SQL). The old
+// repeating split ('split') is converted once into workouts.
+function ymd(d){ const p=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; }
+function mondayOf(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); x.setDate(x.getDate()-((x.getDay()+6)%7)); return x; }
+function weekKeyOf(d){ return ymd(mondayOf(d)); }
+function resolveWeek(key){ if(state.weekPlans[key]) return state.weekPlans[key]; const prev=Object.keys(state.weekPlans).filter(k=>k<key).sort().pop(); return prev?state.weekPlans[prev]:{}; }
+function workoutById(id){ return state.workouts.find(w=>w.id===id)||null; }
+function activeWorkouts(){ return state.workouts.filter(w=>!w.deleted); }
+function dayWorkout(date){ const id=resolveWeek(weekKeyOf(date))[date.getDay()]; return id?workoutById(id):null; }
+function dayTargets(date){ const w=dayWorkout(date); return w?(w.muscles||[]):[]; }
+function todayTargets(){ return dayTargets(new Date()); }
+function nextPlannedDay(){ const t=new Date(); for(let i=1;i<=7;i++){ const d=new Date(t.getFullYear(),t.getMonth(),t.getDate()+i); const w=dayWorkout(d); if(w&&(w.muscles||[]).length) return {date:d,w}; } return null; }
+function hasAnyPlan(){ return Object.values(state.weekPlans).some(p=>p&&Object.keys(p).length); }
+function setDayWorkout(date,id){ const key=weekKeyOf(date); const wk={...resolveWeek(key)}; if(id) wk[date.getDay()]=id; else delete wk[date.getDay()]; state.weekPlans[key]=wk; schedulePlanSave(); }
+function prepSchedule(){
+  let changed=false;
+  if(!state.workouts.length&&Object.keys(state.weeklySplit||{}).length){
+    const byKey={}, plan={};
+    MP_DAY_ORDER.forEach(d=>{ const ms=state.weeklySplit[d]; if(!Array.isArray(ms)||!ms.length) return; const k=ms.join('|'); if(!byKey[k]){ byKey[k]={id:uid(),name:`${MP_DAY_NAME[d]} workout`,muscles:[...ms]}; state.workouts.push(byKey[k]); } plan[d]=byKey[k].id; });
+    state.weekPlans[weekKeyOf(new Date())]=plan; state.weeklySplit={}; changed=true;
+  }
+  const cur=weekKeyOf(new Date());
+  if(!state.weekPlans[cur]){ const r=resolveWeek(cur); if(Object.keys(r).length){ state.weekPlans[cur]={...r}; changed=true; } }
+  const cutoff=ymd(new Date(Date.now()-371*864e5));  // keep about a year of weeks
+  Object.keys(state.weekPlans).forEach(k=>{ if(k<cutoff){ delete state.weekPlans[k]; changed=true; } });
+  if(changed) schedulePlanSave();
+}
 // Solid dot pinned to the button's top-right corner (.muscle-btn is relative).
 function targetDot(){ return '<span style="position:absolute;top:8px;right:8px;width:9px;height:9px;border-radius:50%;background:var(--green)"></span>'; }
-function renderWeeklySplitCard(){
-  const today=new Date().getDay();
-  return `<div class="card" style="margin-bottom:8px"><div class="card-title">Weekly Split — Day Targets</div>
-    <div style="font-size:11px;color:var(--text-muted);margin-bottom:10px;line-height:1.5">Pick the muscles you plan to hit each day. The plan repeats every week, and today's targets show as green dots on the Workout screen. Tap a day to edit it.</div>
-    <div class="section-gap">
-    ${MP_DAY_ORDER.map(d=>{ const tt=state.weeklySplit[d]||[]; const isToday=d===today;
-      return `<button data-splitday="${d}" style="display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;background:${isToday?'var(--green-dim)':'var(--surface2)'};border:1px solid ${isToday?'var(--green)':'var(--border)'};border-radius:var(--radius-sm);padding:9px 12px;cursor:pointer;color:var(--text)">
-        <div style="width:40px;font-size:12px;font-weight:800;color:${isToday?'var(--green)':'var(--text-muted)'};flex-shrink:0;padding-top:1px">${MP_DAY_NAME[d]}</div>
-        <div style="flex:1;min-width:0;font-size:12px;font-weight:600;line-height:1.5">${tt.length?tt.map(esc).join(' · '):'<span style="color:var(--text-muted);font-weight:500">Rest</span>'}</div>
+function renderScheduleCard(){
+  const off=state.schedOff||0, dates=mpWeekDates(off), tk=ymd(new Date()), key=weekKeyOf(dates[0]);
+  const fmtD=d=>d.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  const noWorkouts=!activeWorkouts().length;
+  return `<div class="card" style="margin-bottom:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px"><div class="card-title" style="margin:0">Weekly Schedule</div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0"><button class="btn btn-outline btn-xs" id="sched-prev" aria-label="Previous week">‹</button><div style="font-size:12px;font-weight:700;white-space:nowrap">${fmtD(dates[0])} – ${fmtD(dates[6])}</div><button class="btn btn-outline btn-xs" id="sched-next" aria-label="Next week">›</button></div></div>
+    <div style="font-size:11px;color:var(--text-muted);margin-bottom:10px;line-height:1.5">${off===0?'<b style="color:var(--text)">This week.</b> ':''}Tap a day to assign a workout. ${state.weekPlans[key]?'Changes apply to this week only.':'Following the previous week’s plan until you change a day.'} Each new week starts as a copy of the last.</div>
+    ${noWorkouts?`<div style="font-size:12px;color:var(--text-muted);background:var(--surface2);border:1px dashed var(--border);border-radius:var(--radius-sm);padding:10px;margin-bottom:10px">Create your workouts below first, then assign them to days here.</div>`:''}
+    <div class="section-gap">${dates.map(d=>{ const w=dayWorkout(d); const isToday=ymd(d)===tk;
+      return `<button data-schedday="${ymd(d)}" style="display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;background:${isToday?'var(--green-dim)':'var(--surface2)'};border:1px solid ${isToday?'var(--green)':'var(--border)'};border-radius:var(--radius-sm);padding:9px 12px;cursor:pointer;color:var(--text)">
+        <div style="width:52px;font-size:12px;font-weight:800;color:${isToday?'var(--green)':'var(--text-muted)'};flex-shrink:0;padding-top:1px">${MP_DAY_NAME[d.getDay()]} ${d.getDate()}</div>
+        <div style="flex:1;min-width:0">${w?`<div style="font-size:13px;font-weight:800">${esc(w.name)}</div><div style="font-size:11px;color:var(--text-muted);line-height:1.4;margin-top:1px">${(w.muscles||[]).map(esc).join(' · ')}</div>`:'<span style="font-size:12px;color:var(--text-muted);font-weight:600">Rest</span>'}</div>
         <div style="font-size:12px;color:var(--text-muted);flex-shrink:0">✎</div>
-      </button>`; }).join('')}
-    </div></div>`;
+      </button>`; }).join('')}</div></div>`;
 }
-function showSplitDayModal(dow){
-  const sel=new Set(state.weeklySplit[dow]||[]);
-  const save=()=>{ const arr=Object.values(GROUPS).flat().filter(m=>sel.has(m)); if(arr.length) state.weeklySplit[dow]=arr; else delete state.weeklySplit[dow]; schedulePlanSave(); closeModal(); render(); };
-  const rerender=()=>{
+function renderWorkoutsCard(){
+  const ws=activeWorkouts();
+  return `<div class="card" style="margin-bottom:8px"><div class="card-title">Workouts</div>
+    <div style="font-size:11px;color:var(--text-muted);margin-bottom:10px;line-height:1.5">Define each workout once by its target muscles, then assign it to days in the schedule above.</div>
+    ${ws.length?`<div class="section-gap">${ws.map(w=>`<div style="display:flex;align-items:center;gap:8px"><div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:800">${esc(w.name)}</div><div style="font-size:11px;color:var(--text-muted);line-height:1.4">${(w.muscles||[]).map(esc).join(' · ')||'No muscles yet'}</div></div><button class="btn btn-outline btn-xs" data-wo-edit="${w.id}" style="flex-shrink:0">Edit</button></div>`).join('<hr class="divider" style="margin:2px 0">')}</div>`:''}
+    <button class="btn btn-outline btn-full" id="wo-new" style="margin-top:10px">＋ New workout</button></div>`;
+}
+// Create/edit a workout. onSaved(workout) runs after a save (used to assign it to a day).
+function showWorkoutEditor(id,onSaved){
+  const ex=id?workoutById(id):null;
+  let name=ex?ex.name:''; const sel=new Set(ex?ex.muscles:[]);
+  const rr=()=>{
     document.getElementById('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-height:88vh;overflow-y:auto">
-      <div class="modal-title">${MP_DAY_NAME[dow]} — Target Muscles</div>
-      ${Object.entries(GROUPS).map(([g,ms])=>`<div style="margin-bottom:10px"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:6px">${g}</div><div style="display:flex;flex-wrap:wrap;gap:6px">${ms.map(m=>`<button class="period-btn ${sel.has(m)?'active':''}" data-sd-m="${esc(m)}">${esc(m)}</button>`).join('')}</div></div>`).join('')}
-      <div class="btn-grid" style="margin-top:12px"><button class="btn btn-outline" id="sd-clear">Clear Day</button><button class="btn btn-primary" id="sd-done">Done</button></div>
+      <div class="modal-title">${ex?'Edit Workout':'New Workout'}</div>
+      <div class="field"><label for="wo-name">Name</label><input type="text" id="wo-name" maxlength="40" placeholder="e.g. Push, Pull, Upper A" value="${esc(name)}"></div>
+      <label style="margin-top:6px">Target muscles</label>
+      ${Object.entries(GROUPS).map(([g,ms])=>`<div style="margin-bottom:10px"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:6px">${g}</div><div style="display:flex;flex-wrap:wrap;gap:6px">${ms.map(m=>`<button class="period-btn ${sel.has(m)?'active':''}" data-wo-m="${esc(m)}">${esc(m)}</button>`).join('')}</div></div>`).join('')}
+      ${ex?`<button class="btn btn-danger btn-full" id="wo-del" style="margin-top:4px">Delete workout</button>`:''}
+      <div class="btn-grid" style="margin-top:12px"><button class="btn btn-outline" id="modal-cancel">Cancel</button><button class="btn btn-primary" id="wo-save">Save</button></div>
     </div></div>`;
-    document.getElementById('modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget) save(); });
-    document.querySelectorAll('[data-sd-m]').forEach(b=>b.addEventListener('click',()=>{ const m=b.dataset.sdM; if(sel.has(m)) sel.delete(m); else sel.add(m); rerender(); }));
-    document.getElementById('sd-clear').addEventListener('click',()=>{ sel.clear(); rerender(); });
-    document.getElementById('sd-done').addEventListener('click',save);
+    const ni=document.getElementById('wo-name'); ni.addEventListener('input',()=>{ name=ni.value; });
+    document.getElementById('modal-cancel').addEventListener('click',()=>{ closeModal(); render(); });
+    document.getElementById('modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget){ closeModal(); render(); } });
+    document.querySelectorAll('[data-wo-m]').forEach(b=>b.addEventListener('click',()=>{ const m=b.dataset.woM; if(sel.has(m)) sel.delete(m); else sel.add(m); rr(); }));
+    document.getElementById('wo-save').addEventListener('click',()=>{
+      const n=(name||'').trim().slice(0,40);
+      if(!n){ toast('Give the workout a name','var(--red)'); return; }
+      if(!sel.size){ toast('Pick at least one muscle','var(--red)'); return; }
+      const muscles=Object.values(GROUPS).flat().filter(m=>sel.has(m));
+      let w=ex; if(w){ w.name=n; w.muscles=muscles; } else { w={id:uid(),name:n,muscles}; state.workouts.push(w); }
+      schedulePlanSave(); closeModal(); if(onSaved) onSaved(w); render(); toast(ex?'Workout updated':'Workout created');
+    });
+    const del=document.getElementById('wo-del');
+    if(del) del.addEventListener('click',()=>{
+      if(!confirm(`Delete "${ex.name}"? It's removed from this week and future weeks; past weeks keep it so their history stays accurate.`)) return;
+      ex.deleted=true;
+      const cur=weekKeyOf(new Date());
+      // Materialize from this week on, then drop the workout from those weeks.
+      if(!state.weekPlans[cur]) state.weekPlans[cur]={...resolveWeek(cur)};
+      Object.keys(state.weekPlans).forEach(k=>{ if(k>=cur){ const wk=state.weekPlans[k]; Object.keys(wk).forEach(d=>{ if(wk[d]===ex.id) delete wk[d]; }); } });
+      schedulePlanSave(); closeModal(); render(); toast('Workout deleted');
+    });
   };
-  rerender();
+  rr();
+}
+function showDayAssignModal(dateStr){
+  const [y,mo,da]=dateStr.split('-').map(Number); const date=new Date(y,mo-1,da);
+  const cur=dayWorkout(date);
+  document.getElementById('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-height:88vh;overflow-y:auto">
+    <div class="modal-title">${date.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'})}</div>
+    <div class="section-gap">
+      ${activeWorkouts().map(w=>`<button class="btn ${cur&&cur.id===w.id?'btn-primary':'btn-outline'} btn-full" data-assign="${w.id}" style="flex-direction:column;align-items:flex-start;gap:2px;text-align:left"><span>${esc(w.name)}</span><span style="font-size:11px;font-weight:600;opacity:.8">${(w.muscles||[]).map(esc).join(' · ')}</span></button>`).join('')}
+      <button class="btn ${!cur?'btn-primary':'btn-outline'} btn-full" data-assign="">Rest</button>
+      <button class="btn btn-outline btn-full" id="assign-new">＋ New workout…</button>
+    </div>
+    <button class="btn btn-outline btn-full" id="modal-cancel" style="margin-top:12px">Cancel</button>
+  </div></div>`;
+  document.getElementById('modal-cancel').addEventListener('click',closeModal);
+  document.getElementById('modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget) closeModal(); });
+  document.querySelectorAll('[data-assign]').forEach(b=>b.addEventListener('click',()=>{ setDayWorkout(date,b.dataset.assign||null); closeModal(); render(); }));
+  document.getElementById('assign-new').addEventListener('click',()=>{ showWorkoutEditor(null,w=>setDayWorkout(date,w.id)); });
 }
 
 function schedulePlanSave(){ clearTimeout(_planSaveTimer); _planSaveTimer=setTimeout(dbSavePlan,600); }
-async function dbSavePlan(){ const {error}=await sb.from('plan_targets').upsert({user_id:currentUser.id,targets:{...state.planTargets,split:state.weeklySplit,profile:state.bodyProfile,gyms:state.gyms},updated_at:new Date().toISOString()},{onConflict:'user_id'}); if(error) toast('Could not save plan','var(--red)'); }
+// The plan row holds targets, schedule, workouts, profile and gyms together.
+// If it failed to load, the in-memory copy is empty, and saving would
+// overwrite everything with blanks, so refuse until a reload succeeds.
+let _planLoaded=false;
+async function dbSavePlan(){ if(!_planLoaded){ toast('Plan settings didn\'t load; reload the app before changing them','var(--red)'); return; } const {error}=await sb.from('plan_targets').upsert({user_id:currentUser.id,targets:{...state.planTargets,split:state.weeklySplit,profile:state.bodyProfile,gyms:state.gyms,workouts:state.workouts,weekPlans:state.weekPlans},updated_at:new Date().toISOString()},{onConflict:'user_id'}); if(error) toast('Could not save plan','var(--red)'); }
 function volumeColor(n, goal){ goal=goal||state.goal; if(goal==='strength') return n>12?'var(--red)':n>=10?'#f97316':n>=6?'#eab308':'var(--accent)'; return n>20?'var(--red)':n>=18?'#f97316':n>=12?'#eab308':'var(--accent)'; }
 // Segmented progress bar — the filled portion is colored by which volume band
 // each slice of sets falls into (blue 0–12, gold 12–18, orange 18–20, red 20+,
@@ -2241,7 +2322,7 @@ function renderPlanTab(){
       <div class="toggle-opt ${goal==='strength'?'active':''}" data-goal="strength" style="font-size:13px">Strength</div>
       <div class="toggle-opt ${goal==='off'?'active':''}" data-goal="off" style="font-size:13px">Off</div>
     </div>`;
-  if(goal==='off') return toggle+renderWeeklySplitCard()+`<div class="empty" style="line-height:1.6">Volume planning is off. Pick <b style="color:var(--text)">Hypertrophy</b> or <b style="color:var(--text)">Strength</b> above to set weekly per-muscle targets and see progress on your workout screens.</div>`;
+  if(goal==='off') return toggle+renderScheduleCard()+renderWorkoutsCard()+`<div class="empty" style="line-height:1.6">Volume planning is off. Pick <b style="color:var(--text)">Hypertrophy</b> or <b style="color:var(--text)">Strength</b> above to set weekly per-muscle targets and see progress on your workout screens.</div>`;
   const strength=goal==='strength';
   const actual=weeklySetCounts(strength), t=goalTargets();
   const lg=(c,l)=>`<span style="display:inline-flex;align-items:center;gap:4px"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${c}"></span>${l}</span>`;
@@ -2265,7 +2346,8 @@ function renderPlanTab(){
   return toggle+`
     <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;line-height:1.5">${intro} Progress is for this week and resets Monday.</div>
     <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--text-muted);margin-bottom:8px">${legend}</div>
-    ${renderWeeklySplitCard()}
+    ${renderScheduleCard()}
+    ${renderWorkoutsCard()}
     ${redModeBox}
     ${Object.entries(GROUPS).map(([group,muscles])=>`
       <div class="card">
@@ -2301,7 +2383,7 @@ function adhWeekStats(off){
   let planned=0,hit=0,missed=0,pending=0,bonus=0;
   const days=dates.map(d=>{
     const dk=mpDateKey(d);
-    const plan=state.weeklySplit[d.getDay()]||[];
+    const plan=dayTargets(d);
     const trained=adhTrainedOn(dk);
     const isPast=d.getTime()<t0.getTime(), isToday=dk===mpDateKey(t0), arrived=d.getTime()<=t0.getTime();
     const chips=plan.map(m=>{ const tr=trained.has(m); const st=tr?'hit':isPast?'missed':isToday?'pending':'future'; return {m,st}; });
@@ -2312,7 +2394,7 @@ function adhWeekStats(off){
   return {days,planned,hit,missed,pending,bonus,pct:planned>0?Math.round(hit/planned*100):null};
 }
 function renderAdherenceCard(){
-  if(!Object.keys(state.weeklySplit).length) return '';
+  if(!hasAnyPlan()) return '';
   const off=state.adhOff||0;
   const s=adhWeekStats(off);
   const dates=mpWeekDates(off);
@@ -2782,7 +2864,11 @@ function attachEvents(){
     b.addEventListener('input',()=>{ const m=b.dataset.planMuscle, v=parseInt(b.value)||0; const map=state.planTargets[state.goal]||(state.planTargets[state.goal]={}); if(v>0) map[m]=v; else delete map[m]; schedulePlanSave(); });
     b.addEventListener('change',()=>render());
   });
-  document.querySelectorAll('[data-splitday]').forEach(b=>b.addEventListener('click',()=>showSplitDayModal(parseInt(b.dataset.splitday))));
+  el('sched-prev',()=>{ state.schedOff=(state.schedOff||0)-1; render(); });
+  el('sched-next',()=>{ state.schedOff=(state.schedOff||0)+1; render(); });
+  document.querySelectorAll('[data-schedday]').forEach(b=>b.addEventListener('click',()=>showDayAssignModal(b.dataset.schedday)));
+  document.querySelectorAll('[data-wo-edit]').forEach(b=>b.addEventListener('click',()=>showWorkoutEditor(b.dataset.woEdit)));
+  el('wo-new',()=>showWorkoutEditor(null));
   document.querySelectorAll('.pr-card').forEach(b=>b.addEventListener('click',()=>showPRModal(b.dataset.pr)));
   el('adh-prev',()=>{ state.adhOff=(state.adhOff||0)-1; render(); });
   el('adh-next',()=>{ if((state.adhOff||0)<0){ state.adhOff++; render(); } });
